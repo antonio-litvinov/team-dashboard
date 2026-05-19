@@ -1,9 +1,88 @@
+require('dotenv').config();
 const express = require('express');
+const cookieParser = require('cookie-parser');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const app = express();
+
+// ── Auth config ───────────────────────────────────────────────────────────────
+
+const PASSWORD = process.env.DASHBOARD_PASSWORD;
+const SECRET   = process.env.DASHBOARD_SECRET || crypto.randomBytes(32).toString('hex');
+
+if (!PASSWORD) {
+  console.error('Ошибка: задай DASHBOARD_PASSWORD в файле .env');
+  process.exit(1);
+}
+
+const makeToken  = () => crypto.createHmac('sha256', SECRET).update('ok').digest('hex');
+const validToken = tok => {
+  try {
+    const expected = makeToken();
+    return tok.length === expected.length && crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(expected));
+  } catch { return false; }
+};
+
+// ── Middleware ────────────────────────────────────────────────────────────────
+
+app.use(cookieParser());
 app.use(express.json());
+
+// ── Auth routes (открыты без куки) ────────────────────────────────────────────
+
+const loginPage = (error = false) => `<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Вход</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>* { font-family: 'Inter', system-ui, sans-serif; }</style>
+</head>
+<body class="bg-gray-50 min-h-screen flex items-center justify-center">
+  <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-8 w-full max-w-sm">
+    <h1 class="text-2xl font-bold text-gray-800 mb-1">Командный дашборд</h1>
+    <p class="text-sm text-gray-400 mb-6">Введите пароль для входа</p>
+    ${error ? `<div class="mb-4 px-3 py-2 bg-red-50 border border-red-100 rounded-lg text-sm text-red-600">Неверный пароль</div>` : ''}
+    <form method="POST" action="/login" class="flex flex-col gap-3">
+      <input type="password" name="password" autofocus required placeholder="Пароль"
+        class="border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300 transition-all" />
+      <button type="submit"
+        class="bg-indigo-600 text-white rounded-lg py-2 text-sm font-medium hover:bg-indigo-700 transition-colors">
+        Войти
+      </button>
+    </form>
+  </div>
+</body>
+</html>`;
+
+app.get('/login', (req, res) => res.send(loginPage(req.query.error)));
+
+app.post('/login', express.urlencoded({ extended: false }), (req, res) => {
+  if (req.body.password === PASSWORD) {
+    res.cookie('auth', makeToken(), { httpOnly: true, maxAge: 30 * 24 * 60 * 60 * 1000 });
+    res.redirect('/');
+  } else {
+    res.redirect('/login?error=1');
+  }
+});
+
+app.get('/logout', (req, res) => {
+  res.clearCookie('auth');
+  res.redirect('/login');
+});
+
+// ── Auth guard (всё ниже — только с валидной кукой) ───────────────────────────
+
+app.use((req, res, next) => {
+  if (validToken(req.cookies?.auth)) return next();
+  res.redirect('/login');
+});
+
+// ── Static & Data ─────────────────────────────────────────────────────────────
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 const DATA = path.join(__dirname, 'data');
